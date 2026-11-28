@@ -27,16 +27,35 @@
       ];
 
       perSystem =
-        { pkgs, system, ... }:
+        {
+          pkgs,
+          lib,
+          self',
+          system,
+          ...
+        }:
         let
           # Pin tooling with rust-toolchain.toml
           toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+          craneLib = (inputs.crane.mkLib pkgs).overrideToolchain (_: toolchain);
+
         in
         {
           # Include overlay
           _module.args.pkgs = import inputs.nixpkgs {
             inherit system;
             overlays = [ inputs.rust-overlay.overlays.default ];
+          };
+
+          # Release packages
+          packages = {
+            gui = pkgs.callPackage ./nix/gui.nix { inherit craneLib; };
+
+            default = self'.packages.gui;
+          };
+
+          checks = {
+            inherit (self'.packages) gui; # Later add firmware and any other nix packages.
           };
 
           # Development packages go here
@@ -46,6 +65,14 @@
               pkgs.probe-rs-tools
               toolchain
             ];
+
+            # Make sure libs necessary for the GUI are available.
+            LD_LIBRARY_PATH = lib.makeLibraryPath self'.packages.gui.runtimeLibs;
+
+            shellHook = ''
+              export DEVSHELL_PREFIX="''${DEVSHELL_PREFIX}(fab dev) "
+              export PS1="\[\033[32m\] ''${DEVSHELL_PREFIX}\033[0m ''${PS1}"
+            '';
           };
 
           # This is so nix fmt and cargo fmt stay in sync
@@ -56,9 +83,6 @@
               package = toolchain;
             };
           };
-
-          # Any release packages would go here
-          packages.default = pkgs.hello;
         };
     };
 }

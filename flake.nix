@@ -46,6 +46,11 @@
               pkgs.probe-rs-tools
               toolchain
             ];
+
+            shellHook = ''
+              export DEVSHELL_PREFIX="''${DEVSHELL_PREFIX}(fab dev) "
+              export PS1="\[\033[32m\] ''${DEVSHELL_PREFIX}\033[0m ''${PS1}"
+            '';
           };
 
           # This is so nix fmt and cargo fmt stay in sync

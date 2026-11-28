@@ -27,10 +27,25 @@
       ];
 
       perSystem =
-        { pkgs, system, ... }:
+        {
+          pkgs,
+          system,
+          lib,
+          ...
+        }:
         let
           # Pin tooling with rust-toolchain.toml
           toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+
+          guiRuntimeLibs = with pkgs; [
+            libxkbcommon
+            wayland
+            libGL
+            libX11
+            libXcursor
+            libXi
+            libXrandr
+          ];
         in
         {
           # Include overlay
@@ -46,6 +61,11 @@
               pkgs.probe-rs-tools
               toolchain
             ];
+
+            # Make sure libs necessary for the GUI are available.
+            LD_LIBRARY_PATH = lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
+              lib.makeLibraryPath guiRuntimeLibs
+            );
 
             shellHook = ''
               export DEVSHELL_PREFIX="''${DEVSHELL_PREFIX}(fab dev) "

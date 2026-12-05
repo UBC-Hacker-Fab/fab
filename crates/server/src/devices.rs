@@ -3,13 +3,14 @@ use std::time::Duration;
 use std::sync::Arc;
 
 use crate::state;
-use communication::{tool_messages, from_slice_cobs_crc32, to_slice_cobs_crc32};
+use communication::{tool_messages::*, from_slice_cobs_crc32, to_slice_cobs_crc32};
 
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use std::net::ToSocketAddrs;
 use tokio_rustls::rustls::pki_types::pem::PemObject;
 use std::sync::RwLock;
+use tokio::sync::{mpsc, oneshot};
 
 fn add_tool(tools: &RwLock<Vec<RwLock<Option<state::Tool>>>>, new: state::Tool) -> usize {
     // check read before trying to write to anything
@@ -35,7 +36,7 @@ fn add_tool(tools: &RwLock<Vec<RwLock<Option<state::Tool>>>>, new: state::Tool) 
     i
 }
 
-pub async fn devices(tools: &RwLock<Vec<RwLock<Option<state::Tool>>>>) -> io::Result<()> {
+pub async fn devices(tools: &'static RwLock<Vec<RwLock<Option<state::Tool>>>>) -> io::Result<()> {
     let config = Arc::new(
         tokio_rustls::rustls::ServerConfig::builder()
             .with_no_client_auth()
@@ -64,7 +65,7 @@ pub async fn devices(tools: &RwLock<Vec<RwLock<Option<state::Tool>>>>) -> io::Re
         let fut = async move {
             let stream = with_timeout(acceptor.accept(stream), "TLS handshake", handshake_timeout).await?;
 
-            serve(stream, io_timeout, shutdown_timeout).await?;
+            serve(stream, io_timeout, shutdown_timeout, tools).await?;
 
             Ok(()) as io::Result<()>
         };
@@ -100,12 +101,12 @@ async fn serve<IO: AsyncRead + AsyncWrite + Unpin>(
             break;
         }
 
-	if let Ok(setup) = from_slice_cobs_crc32::<tool_messages::DeviceSetup>(&mut buf[..n]) {
+	if let Ok(setup) = from_slice_cobs_crc32::<DeviceSetup>(&mut buf[..n]) {
 	    match setup {
-		tool_messages::DeviceApikey(apikey) => {
-		    let (sender, receiver) = tokio::sync::mpsc::channel(1);
-		    let index = add_tool(tools, state::Tool::TubeFurnace(state::TubeFurnace(f64::MIN, 0.0, sender)));
-		    serve_tube_furnace(stream, io_timeout, shutdown_timeout, tools, index, receiver).await?;
+		DeviceSetup::DeviceApikey(apikey) => {
+		    let (sender, receiver) = mpsc::channel(1);
+		    let index = add_tool(tools, state::ToolController::TubeFurnace(sender).into());
+		    serve_tube_furnace(&mut stream, io_timeout, shutdown_timeout, tools, index, receiver).await?;
 		}
 	    }
 	    break;
@@ -126,22 +127,37 @@ async fn serve<IO: AsyncRead + AsyncWrite + Unpin>(
 }
 
 async fn serve_tube_furnace<IO: AsyncRead + AsyncWrite + Unpin>(
-    mut stream: tokio_rustls::server::TlsStream<IO>,
+    stream: &mut tokio_rustls::server::TlsStream<IO>,
     io_timeout: Duration,
     shutdown_timeout: Duration,
     tools: &RwLock<Vec<RwLock<Option<state::Tool>>>>,
     index: usize,
-    receiver: tokio::sync::mpsc::Receiver<()>,
+    mut receiver: mpsc::Receiver<(TubeFurnaceReq, oneshot::Sender<TubeFurnaceResp>)>,
 ) -> io::Result<()> {
     let mut buf = vec![0u8; 8192];
 
+    let mut tool = state::TubeFurnace::new(273.15, 273.15);
+
     loop {
 	tokio::select!(
-	    _ = receiver.recv() => {
-		let lock = tools.read().unwrap()[index].read().unwrap();
-		if lock.desired_temp_dirty {
-		    let section = to_slice_cobs_crc32(&tool_messages::SetTemp(lock.desired_temp_k), &mut buf)?;
-		    with_timeout(stream.write_all(section), "write", io_timeout).await?;
+	    channel = receiver.recv() => if let Some((req, res)) = channel {
+		match req {
+		    TubeFurnaceReq::GetStatus(_) => {
+			// if this fails, it means the request on the other end disconnected
+			let _ = res.send(TubeFurnaceResp::TubeFurnaceReportStatus(TubeFurnaceReportStatus {
+			    temp_k: tool.current_temp_k,
+			}));
+		    },
+		    TubeFurnaceReq::SetTemp(msg) => {
+			let section = to_slice_cobs_crc32(&ServerToTubeFurnace::SetTemp(msg), &mut buf);
+			with_timeout(stream.write_all(section.expect("Serializing")), "write", io_timeout).await?;
+			let _ = res.send(TubeFurnaceResp::NoContent(NoContent));
+		    },
+		    TubeFurnaceReq::SetRamp(msg) => {
+			let section = to_slice_cobs_crc32(&ServerToTubeFurnace::SetRamp(msg), &mut buf);
+			with_timeout(stream.write_all(section.expect("Serializing")), "write", io_timeout).await?;
+			let _ = res.send(TubeFurnaceResp::NoContent(NoContent));
+		    },
 		}
 	    },
 	    raw = tokio::time::timeout(io_timeout, stream.read(&mut buf)) => {

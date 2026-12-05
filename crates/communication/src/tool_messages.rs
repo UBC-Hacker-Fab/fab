@@ -24,6 +24,8 @@ message_derives! {
 	pub rate_k_per_s: f64,
     }
 
+    pub struct GetStatus;
+
     // heartbeat required to keep connection alive
     pub struct TubeFurnaceReportStatus {
 	pub temp_k: f64,
@@ -40,6 +42,23 @@ message_derives! {
     pub struct DeviceApikey {
 	device_type: DeviceType,
 	api_key: [u8; 8],
+    }
+
+    pub struct NoContent;
+}
+
+message! {
+    pub TubeFurnaceReq {
+	SetTemp,
+	SetRamp,
+	GetStatus
+    }
+}
+
+message! {
+    pub TubeFurnaceResp {
+	NoContent,
+	TubeFurnaceReportStatus,
     }
 }
 
